@@ -1,7 +1,11 @@
 // src/app/api/images/generate/route.js
 import { NextResponse } from "next/server";
-import fetch from "node-fetch"; // or global fetch in newer runtimes
 import { v2 as cloudinary } from "cloudinary";
+import { requireAdmin } from "@/lib/adminGuard";
+import { generateImage, imageBrief } from "@/lib/openaiImages";
+
+// Generation takes ~15–30 s (see src/lib/openaiImages.js).
+export const maxDuration = 60;
 
 cloudinary.config({
   cloud_name: process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME,
@@ -31,6 +35,10 @@ async function uploadBufferToCloudinary(base64, publicId) {
 }
 
 export async function POST(req) {
+  // Admins and editors only, like the other image routes — each call costs money.
+  const auth = requireAdmin(req);
+  if (auth instanceof NextResponse) return auth;
+
   try {
     const { text, articleId } = await req.json();
 
@@ -42,36 +50,16 @@ export async function POST(req) {
       return NextResponse.json({ error: "OpenAI API key not configured" }, { status: 500 });
     }
 
-    // Build prompt — keep it clear, instruct "no text"
-    const prompt = `${text}\n\nCreate a clean scientific illustration (no text on the image) that visually represents the simplified article above. Minimalistic, clear, high-quality, suitable as a magazine-style cover image.`;
+    // Build prompt — keep it clear, instruct "no text". The article arrives as
+    // HTML from the editor; the model only needs its words.
+    const prompt = `${imageBrief(text)}\n\nCreate a clean scientific illustration (no text on the image) that visually represents the simplified article above. Minimalistic, clear, high-quality, suitable as a magazine-style cover image.`;
 
-    // Call OpenAI Images (gpt-image-1.5; gpt-image-1 was retired 2026-10-23) - returns base64
-    const openaiResp = await fetch("https://api.openai.com/v1/images/generations", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: "gpt-image-1.5",
-        prompt,
-        size: "1536x1024",   // <- change here (supported)
-        // you may set other options the API supports
-      }),
-    });
-
-    const openaiData = await openaiResp.json();
-
-    if (!openaiResp.ok) {
-      console.error("OpenAI image error:", openaiData);
-      return NextResponse.json({ error: "Image generation failed", detail: openaiData }, { status: 500 });
-    }
-
-    // Expecting base64 in openaiData.data[0].b64_json or similar depending on API
-    const b64 = openaiData?.data?.[0]?.b64_json;
-    if (!b64) {
-      console.error("No base64 returned:", openaiData);
-      return NextResponse.json({ error: "No image returned from OpenAI" }, { status: 500 });
+    let b64;
+    try {
+      ({ b64 } = await generateImage(prompt, { size: "1536x1024" }));
+    } catch (err) {
+      console.error("OpenAI image error:", err.detail || err);
+      return NextResponse.json({ error: "Image generation failed", detail: err.detail || String(err) }, { status: 500 });
     }
 
     const dataUrl = `data:image/png;base64,${b64}`;

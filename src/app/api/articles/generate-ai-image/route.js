@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
-import OpenAI from "openai";
 import { v2 as cloudinary } from "cloudinary";
+import { requireAdmin } from "@/lib/adminGuard";
+import { generateImage, imageBrief } from "@/lib/openaiImages";
 
-// Init OpenAI client
-const openai = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-});
+// Generation takes ~15–30 s (see src/lib/openaiImages.js).
+export const maxDuration = 60;
 
 // Configure Cloudinary
 cloudinary.config({
@@ -15,6 +14,10 @@ cloudinary.config({
 });
 
 export async function POST(req) {
+    // Admins and editors only — each call costs money and changes the article.
+    const auth = requireAdmin(req);
+    if (auth instanceof NextResponse) return auth;
+
     try {
         const { articleId, simplifiedText } = await req.json();
 
@@ -26,12 +29,12 @@ export async function POST(req) {
         }
 
         // ------------------------------
-        // 1️⃣ Generate AI IMAGE (gpt-image-1.5; gpt-image-1 was retired 2026-10-23)
+        // 1️⃣ Generate AI IMAGE (model: src/lib/openaiImages.js)
         // ------------------------------
         const prompt = `
 Create a clean, high-quality scientific illustration based on the following text:
 
-"${simplifiedText}"
+"${imageBrief(simplifiedText)}"
 
 IMPORTANT:
 - Do NOT include text in the image.
@@ -40,18 +43,7 @@ IMPORTANT:
 - Medium-quality tier.
 `;
 
-        const aiImage = await openai.images.generate({
-            model: "gpt-image-1.5",
-            prompt,
-            size: "1536x1024", // landscape; the gpt-image family has no 1792x1024
-            quality: "high",
-            // (no response_format: gpt-image models always return b64_json)
-        });
-
-        const base64Image = aiImage.data[0].b64_json;
-
-        // Convert base64 → buffer
-        const buffer = Buffer.from(base64Image, "base64");
+        const { b64: base64Image } = await generateImage(prompt, { size: "1536x1024" });
 
         // ------------------------------
         // 2️⃣ Upload to Cloudinary
